@@ -1,0 +1,873 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VoxelWorld</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #7fb2ff;
+            font-family: monospace;
+            user-select: none;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        #fps-counter {
+            position: fixed;
+            top: 8px;
+            left: 10px;
+            color: #ffffff;
+            font-size: 16px;
+            font-weight: bold;
+            text-shadow: 2px 2px 0px #000000;
+            pointer-events: none;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+    <!-- Only GUI element: uncapped potential FPS text -->
+    <div id="fps-counter">FPS: 0</div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <!-- ============================================================
+         Raw LWJGL-style crash handler. No textures, no config.
+         ============================================================ -->
+    <script>
+        (function () {
+            let crashed = false;
+            let stateProvider = null;
+
+            const comments = [
+                'Who set us up the TNT?',
+                'Everything is going to plan. No, really, that was supposed to happen.',
+                'Uh... Did I do that?',
+                'Oops.',
+                'Why is it breaking :(',
+                'I just don\'t know what went wrong :(',
+                'Don\'t be sad, have a hug! <3'
+            ];
+
+            function buildCrashReport(err, source, extra) {
+                const now = new Date();
+                const errorObj = err instanceof Error ? err : new Error(String(err));
+                const comment = comments[Math.floor(Math.random() * comments.length)];
+                const state = stateProvider ? stateProvider() : {};
+                const mem = performance && performance.memory
+                    ? `${Math.round(performance.memory.usedJSHeapSize / 1048576)}MB / ${Math.round(performance.memory.totalJSHeapSize / 1048576)}MB (limit ${Math.round(performance.memory.jsHeapSizeLimit / 1048576)}MB)`
+                    : 'N/A';
+
+                let glVendor = 'N/A';
+                let glRenderer = 'N/A';
+                try {
+                    if (state.gl) {
+                        const dbg = state.gl.getExtension('WEBGL_debug_renderer_info');
+                        glVendor = dbg ? state.gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : state.gl.getParameter(state.gl.VENDOR);
+                        glRenderer = dbg ? state.gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : state.gl.getParameter(state.gl.RENDERER);
+                    }
+                } catch (_) {
+                    glVendor = 'Unavailable';
+                    glRenderer = 'Unavailable';
+                }
+
+                const lines = [
+                    '---- VoxelWorld Crash Report ----',
+                    `// ${comment}`,
+                    '',
+                    `Time: ${now.toISOString()} (${now.toString()})`,
+                    `Source: ${source || 'voxel_world.html'}`,
+                    `Description: ${errorObj.name}: ${errorObj.message}`,
+                    ''
+                ];
+
+                if (extra) {
+                    lines.push(`Additional Info: ${extra}`, '');
+                }
+
+                lines.push(
+                    'Stack Trace:',
+                    errorObj.stack || '    (no stack trace available)',
+                    '',
+                    '---------------------------------------------------------------------------------------',
+                    '',
+                    '-- Head --',
+                    'Module: VoxelWorld Main Loop',
+                    `Frame Count: ${state.totalFrames !== undefined ? state.totalFrames : 'N/A'}`,
+                    `Last Uncapped FPS: ${state.lastFps !== undefined ? state.lastFps : 'N/A'}`,
+                    `Pointer Locked: ${state.isLocked !== undefined ? state.isLocked : 'N/A'}`,
+                    '',
+                    '-- Player State --',
+                    `Position: ${state.pos ? `${state.pos.x.toFixed(4)}, ${state.pos.y.toFixed(4)}, ${state.pos.z.toFixed(4)}` : 'N/A'}`,
+                    `Velocity: ${state.vel ? `${state.vel.x.toFixed(4)}, ${state.vel.y.toFixed(4)}, ${state.vel.z.toFixed(4)}` : 'N/A'}`,
+                    `Rotation (yaw, pitch): ${state.yaw !== undefined ? `${state.yaw.toFixed(4)}, ${state.pitch.toFixed(4)}` : 'N/A'}`,
+                    `On Ground: ${state.onGround !== undefined ? state.onGround : 'N/A'}`,
+                    '',
+                    '-- World Details --',
+                    'Dimensions: 256 x 64 x 256 (Y: -32 to 31)',
+                    `Loaded Chunks: ${state.loadedChunks !== undefined ? state.loadedChunks : 'N/A'}`,
+                    `Cloud Offset X: ${state.cloudOffset !== undefined ? state.cloudOffset.toFixed(6) : 'N/A'}`,
+                    `Cloud Height Y: ${state.cloudY !== undefined ? state.cloudY : 'N/A'}`,
+                    '',
+                    '-- System Details --',
+                    `User Agent: ${navigator.userAgent}`,
+                    `Platform: ${navigator.platform || 'Unknown'}`,
+                    `Language: ${navigator.language || 'Unknown'}`,
+                    `Viewport: ${window.innerWidth} x ${window.innerHeight} (DPR: ${window.devicePixelRatio || 1})`,
+                    `Screen: ${window.screen.width} x ${window.screen.height}`,
+                    `JS Heap Memory: ${mem}`,
+                    `WebGL Vendor: ${glVendor}`,
+                    `WebGL Renderer: ${glRenderer}`,
+                    `Hardware Concurrency: ${navigator.hardwareConcurrency || 'Unknown'}`,
+                    `URL: ${window.location.href}`
+                );
+
+                return lines.join('\n');
+            }
+
+            function triggerCrash(err, source, extra) {
+                if (crashed) return;
+                crashed = true;
+
+                try {
+                    if (document.pointerLockElement && document.exitPointerLock) {
+                        document.exitPointerLock();
+                    }
+                } catch (_) {}
+
+                const report = buildCrashReport(err, source, extra);
+
+                // Replace page content with a completely raw, unstyled text box
+                const box = document.createElement('textarea');
+                box.readOnly = true;
+                box.value = report;
+                box.style.position = 'fixed';
+                box.style.top = '0';
+                box.style.left = '0';
+                box.style.width = '100%';
+                box.style.height = '100%';
+                box.style.zIndex = '999999';
+                box.style.margin = '0';
+                box.style.padding = '8px';
+                box.style.border = 'none';
+                box.style.outline = 'none';
+                box.style.resize = 'none';
+                box.style.fontFamily = 'monospace';
+                box.style.fontSize = '12px';
+                box.style.background = '#ffffff';
+                box.style.color = '#000000';
+                box.style.userSelect = 'text';
+
+                document.body.innerHTML = '';
+                document.body.style.overflow = 'auto';
+                document.body.style.userSelect = 'text';
+                document.body.appendChild(box);
+                box.focus();
+                box.setSelectionRange(0, 0);
+            }
+
+            window.VoxelErrors = {
+                isCrashed: function () { return crashed; },
+                setStateProvider: function (fn) { stateProvider = fn; },
+                crash: triggerCrash
+            };
+
+            window.addEventListener('error', function (event) {
+                const err = event.error || new Error(event.message || 'Unknown Runtime Error');
+                const src = `${event.filename || 'inline'}:${event.lineno || 0}:${event.colno || 0}`;
+                triggerCrash(err, src);
+            });
+
+            window.addEventListener('unhandledrejection', function (event) {
+                const err = event.reason instanceof Error ? event.reason : new Error(String(event.reason));
+                triggerCrash(err, 'unhandledrejection');
+            });
+        })();
+    </script>
+
+    <!-- ============================================================
+         Main Game Script (Hardcoded world, textures, physics, clouds)
+         ============================================================ -->
+    <script>
+        let renderer = null;
+        let scene = null;
+        let camera = null;
+        let totalFrames = 0;
+        let lastUncappedFps = 0;
+        let isLocked = false;
+        let gameStarted = false;
+
+        // Hardcoded world dimensions: 256 x 64 x 256 (Y from -32 to 31)
+        const WORLD_SIZE_X = 256;
+        const WORLD_SIZE_Z = 256;
+        const WORLD_SIZE_Y = 64;
+        const MIN_Y = -32;
+        const MAX_Y = 31;
+        const CHUNK_SIZE = 16;
+        const CHUNKS_X = WORLD_SIZE_X / CHUNK_SIZE;
+        const CHUNKS_Z = WORLD_SIZE_Z / CHUNK_SIZE;
+
+        // Voxel types: 0 = air, 1 = grass (y >= 0), 2 = stone (y < 0)
+        const voxels = new Uint8Array(WORLD_SIZE_X * WORLD_SIZE_Y * WORLD_SIZE_Z);
+        // Highest solid block Y per (x, z) column for crisp 1x1 voxel shadows
+        const sunHeight = new Int16Array(WORLD_SIZE_X * WORLD_SIZE_Z);
+        const chunkMeshes = new Array(CHUNKS_X * CHUNKS_Z).fill(null);
+
+        // Player state (AABB: 0.6 wide x 1.8 tall, eye height 1.62)
+        const PLAYER_HALF_W = 0.3;
+        const PLAYER_HEIGHT = 1.8;
+        const PLAYER_EYE = 1.62;
+        const playerPos = new THREE.Vector3(128.5, 1.0, 128.5);
+        const playerVel = new THREE.Vector3(0, 0, 0);
+        let playerYaw = 0;
+        let playerPitch = 0;
+        let onGround = false;
+
+        // Clouds: higher up and moving slower
+        const CLOUD_Y = 72;
+        const CLOUD_SPEED = 0.004;
+        let cloudTexture = null;
+        let cloudMesh = null;
+
+        // Input state
+        const keys = {};
+
+        function voxelIndex(x, y, z) {
+            return x + WORLD_SIZE_X * (z + WORLD_SIZE_Z * (y - MIN_Y));
+        }
+
+        function colIndex(x, z) {
+            return x + WORLD_SIZE_X * z;
+        }
+
+        function inBounds(x, y, z) {
+            return (
+                x >= 0 && x < WORLD_SIZE_X &&
+                z >= 0 && z < WORLD_SIZE_Z &&
+                y >= MIN_Y && y <= MAX_Y
+            );
+        }
+
+        function getVoxel(x, y, z) {
+            if (!inBounds(x, y, z)) return 0;
+            return voxels[voxelIndex(x, y, z)];
+        }
+
+        function updateColumnSunHeight(x, z) {
+            let highest = MIN_Y - 1;
+            for (let y = MAX_Y; y >= MIN_Y; y--) {
+                if (voxels[voxelIndex(x, y, z)] !== 0) {
+                    highest = y;
+                    break;
+                }
+            }
+            sunHeight[colIndex(x, z)] = highest;
+        }
+
+        function setVoxel(x, y, z, type) {
+            if (!inBounds(x, y, z)) return false;
+            voxels[voxelIndex(x, y, z)] = type;
+            updateColumnSunHeight(x, z);
+            return true;
+        }
+
+        // Generate flat world: y = 0 is grass, y < 0 is stone
+        function generateWorld() {
+            for (let x = 0; x < WORLD_SIZE_X; x++) {
+                for (let z = 0; z < WORLD_SIZE_Z; z++) {
+                    for (let y = MIN_Y; y <= 0; y++) {
+                        voxels[voxelIndex(x, y, z)] = (y >= 0) ? 1 : 2;
+                    }
+                    sunHeight[colIndex(x, z)] = 0;
+                }
+            }
+        }
+
+        // Hardcoded 32x16 retro pixel texture atlas (2 tiles: grass=0, stone=1)
+        function createBlockAtlas() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 16;
+            const ctx = canvas.getContext('2d');
+
+            // Deterministic pseudo-random helper for crisp repeatable pixels
+            function hash(x, y, seed) {
+                let n = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
+                n = ((n ^ (n >> 13)) * 1274126177) | 0;
+                return ((n ^ (n >> 16)) >>> 0) / 4294967295;
+            }
+
+            // Tile 0 (x: 0..15): Retro blocky grass (less saturated, same on all 6 sides)
+            const grassPalette = ['#5e7d4b', '#668752', '#526e41', '#6e9159', '#587546'];
+            for (let y = 0; y < 16; y++) {
+                for (let x = 0; x < 16; x++) {
+                    const idx = Math.floor(hash(x, y, 1) * grassPalette.length);
+                    ctx.fillStyle = grassPalette[idx];
+                    ctx.fillRect(x, y, 1, 1);
+                }
+            }
+
+            // Tile 1 (x: 16..31): Layered, more stone-like rocky texture (same on all 6 sides)
+            const stonePalette = ['#686868', '#737373', '#7d7d7d', '#878787', '#595959'];
+            for (let y = 0; y < 16; y++) {
+                for (let x = 0; x < 16; x++) {
+                    const grain = hash(x, y, 2);
+                    const strata = hash(Math.floor(x / 3), y, 7);
+                    let idx = Math.floor((grain * 0.45 + strata * 0.55) * stonePalette.length);
+                    if (grain < 0.12 && strata < 0.4) {
+                        idx = 4; // #595959 crevice
+                    } else if (grain > 0.88 && strata > 0.6) {
+                        idx = 3; // #878787 highlight
+                    }
+                    ctx.fillStyle = stonePalette[idx];
+                    ctx.fillRect(16 + x, y, 1, 1);
+                }
+            }
+
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.magFilter = THREE.NearestFilter;
+            texture.minFilter = THREE.NearestFilter;
+            texture.generateMipmaps = false;
+            texture.wrapS = THREE.ClampToEdgeWrapping;
+            texture.wrapT = THREE.ClampToEdgeWrapping;
+            texture.needsUpdate = true;
+            return texture;
+        }
+
+        // Solid-white Minecraft-style cloud texture: 1 pixel = 16x16 blocks on 1024x1024 plane
+        function createCloudTexture() {
+            const size = 64;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, size, size);
+            ctx.fillStyle = '#ffffff';
+
+            // Detailed, tileable solid-white cloud clusters (integer pixels only)
+            const clusters = [
+                // Center cluster (visible directly above spawn)
+                [26, 26, 12, 4], [28, 24, 8, 2], [24, 28, 16, 4], [27, 32, 10, 2], [30, 34, 5, 1],
+                // Top-left quadrant
+                [2, 4, 10, 3], [4, 2, 6, 2], [1, 6, 12, 3], [3, 9, 7, 1],
+                [16, 6, 12, 4], [18, 4, 8, 2], [20, 10, 6, 2], [14, 8, 3, 2],
+                [6, 16, 11, 4], [8, 14, 7, 2], [4, 18, 15, 2], [9, 20, 8, 2],
+                // Top-right quadrant
+                [36, 3, 14, 3], [39, 1, 8, 2], [34, 5, 17, 3], [41, 8, 9, 2],
+                [50, 14, 11, 4], [52, 12, 7, 2], [48, 17, 14, 2], [53, 19, 6, 2],
+                [38, 16, 9, 3], [40, 15, 5, 1], [37, 19, 11, 1],
+                // Bottom-left quadrant
+                [3, 32, 13, 4], [5, 30, 9, 2], [2, 36, 15, 2], [6, 38, 8, 2],
+                [14, 42, 12, 4], [16, 40, 8, 2], [12, 45, 15, 2], [18, 47, 7, 2],
+                [4, 52, 14, 4], [7, 50, 9, 2], [6, 56, 10, 2], [10, 58, 5, 1],
+                // Bottom-right quadrant
+                [44, 32, 13, 4], [46, 30, 9, 2], [42, 35, 16, 3], [47, 38, 8, 2],
+                [32, 44, 14, 4], [35, 42, 8, 2], [30, 47, 17, 2], [36, 49, 9, 2],
+                [48, 52, 12, 4], [50, 50, 8, 2], [46, 55, 15, 2], [51, 57, 7, 2],
+                // Wispy accent pixels scattered between main banks
+                [15, 2, 2, 1], [31, 4, 3, 1], [59, 6, 2, 1], [23, 16, 3, 1],
+                [32, 12, 2, 2], [2, 24, 3, 2], [20, 25, 2, 1], [46, 24, 3, 1],
+                [60, 27, 2, 2], [19, 34, 3, 1], [40, 39, 2, 1], [27, 54, 3, 2],
+                [39, 57, 2, 1], [22, 59, 4, 1], [58, 44, 2, 2]
+            ];
+
+            for (let i = 0; i < clusters.length; i++) {
+                const c = clusters[i];
+                ctx.fillRect(c[0], c[1], c[2], c[3]);
+            }
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.magFilter = THREE.NearestFilter;
+            tex.minFilter = THREE.NearestFilter;
+            tex.generateMipmaps = false;
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(1, 1);
+            tex.needsUpdate = true;
+            return tex;
+        }
+
+        let chunkMaterial = null;
+
+        // 6 faces with CCW outward winding, neighbor offset, and base face shade
+        const FACES = [
+            { // +Y (top)
+                dir: [0, 1, 0],
+                corners: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]],
+                shade: 1.0
+            },
+            { // -Y (bottom)
+                dir: [0, -1, 0],
+                corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
+                shade: 0.5
+            },
+            { // +X (east)
+                dir: [1, 0, 0],
+                corners: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]],
+                shade: 0.8
+            },
+            { // -X (west)
+                dir: [-1, 0, 0],
+                corners: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]],
+                shade: 0.8
+            },
+            { // +Z (south)
+                dir: [0, 0, 1],
+                corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
+                shade: 0.88
+            },
+            { // -Z (north)
+                dir: [0, 0, -1],
+                corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]],
+                shade: 0.88
+            }
+        ];
+
+        // Build/rebuild one 16x16 chunk mesh with interior culling and voxel shadows
+        function buildChunkMesh(cx, cz) {
+            const cIdx = cx + CHUNKS_X * cz;
+            const oldMesh = chunkMeshes[cIdx];
+            if (oldMesh) {
+                scene.remove(oldMesh);
+                oldMesh.geometry.dispose();
+                chunkMeshes[cIdx] = null;
+            }
+
+            const positions = [];
+            const uvs = [];
+            const colors = [];
+            const indices = [];
+            let vertCount = 0;
+
+            const startX = cx * CHUNK_SIZE;
+            const startZ = cz * CHUNK_SIZE;
+            const endX = startX + CHUNK_SIZE;
+            const endZ = startZ + CHUNK_SIZE;
+
+            const eps = 0.002; // Inset UVs slightly to prevent atlas bleeding
+
+            for (let x = startX; x < endX; x++) {
+                for (let z = startZ; z < endZ; z++) {
+                    for (let y = MIN_Y; y <= MAX_Y; y++) {
+                        const type = voxels[voxelIndex(x, y, z)];
+                        if (type === 0) continue;
+
+                        const u0 = (type === 1 ? 0.0 : 0.5) + eps;
+                        const u1 = (type === 1 ? 0.5 : 1.0) - eps;
+                        const v0 = 0.0 + eps;
+                        const v1 = 1.0 - eps;
+
+                        for (let f = 0; f < 6; f++) {
+                            const face = FACES[f];
+                            const nx = x + face.dir[0];
+                            const ny = y + face.dir[1];
+                            const nz = z + face.dir[2];
+
+                            // Cull faces adjacent to solid voxels (interior blocks never render)
+                            if (getVoxel(nx, ny, nz) !== 0) continue;
+
+                            // Exact 1x1 voxel blocky shadow: darkened if a solid block is overhead
+                            let light = face.shade;
+                            if (nx >= 0 && nx < WORLD_SIZE_X && nz >= 0 && nz < WORLD_SIZE_Z) {
+                                if (ny <= sunHeight[colIndex(nx, nz)]) {
+                                    light *= 0.45;
+                                }
+                            }
+
+                            const c = face.corners;
+                            positions.push(
+                                x + c[0][0], y + c[0][1], z + c[0][2],
+                                x + c[1][0], y + c[1][1], z + c[1][2],
+                                x + c[2][0], y + c[2][1], z + c[2][2],
+                                x + c[3][0], y + c[3][1], z + c[3][2]
+                            );
+
+                            uvs.push(
+                                u0, v0,
+                                u1, v0,
+                                u1, v1,
+                                u0, v1
+                            );
+
+                            colors.push(
+                                light, light, light,
+                                light, light, light,
+                                light, light, light,
+                                light, light, light
+                            );
+
+                            indices.push(
+                                vertCount, vertCount + 1, vertCount + 2,
+                                vertCount, vertCount + 2, vertCount + 3
+                            );
+                            vertCount += 4;
+                        }
+                    }
+                }
+            }
+
+            if (vertCount === 0) return;
+
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+            geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+            geometry.setIndex(indices);
+            geometry.computeBoundingSphere();
+
+            const mesh = new THREE.Mesh(geometry, chunkMaterial);
+            mesh.frustumCulled = true;
+            scene.add(mesh);
+            chunkMeshes[cIdx] = mesh;
+        }
+
+        function rebuildAffectedChunks(x, z) {
+            const cx = Math.floor(x / CHUNK_SIZE);
+            const cz = Math.floor(z / CHUNK_SIZE);
+            buildChunkMesh(cx, cz);
+            const lx = x % CHUNK_SIZE;
+            const lz = z % CHUNK_SIZE;
+            if (lx === 0 && cx > 0) buildChunkMesh(cx - 1, cz);
+            if (lx === CHUNK_SIZE - 1 && cx < CHUNKS_X - 1) buildChunkMesh(cx + 1, cz);
+            if (lz === 0 && cz > 0) buildChunkMesh(cx, cz - 1);
+            if (lz === CHUNK_SIZE - 1 && cz < CHUNKS_Z - 1) buildChunkMesh(cx, cz + 1);
+        }
+
+        // Fast DDA voxel raycast for breaking/placing blocks
+        function raycastVoxel(origin, dir, maxDist) {
+            let x = Math.floor(origin.x);
+            let y = Math.floor(origin.y);
+            let z = Math.floor(origin.z);
+
+            const stepX = dir.x > 0 ? 1 : (dir.x < 0 ? -1 : 0);
+            const stepY = dir.y > 0 ? 1 : (dir.y < 0 ? -1 : 0);
+            const stepZ = dir.z > 0 ? 1 : (dir.z < 0 ? -1 : 0);
+
+            const tDeltaX = stepX !== 0 ? Math.abs(1 / dir.x) : Infinity;
+            const tDeltaY = stepY !== 0 ? Math.abs(1 / dir.y) : Infinity;
+            const tDeltaZ = stepZ !== 0 ? Math.abs(1 / dir.z) : Infinity;
+
+            let tMaxX = stepX > 0 ? (x + 1 - origin.x) * tDeltaX : (stepX < 0 ? (origin.x - x) * tDeltaX : Infinity);
+            let tMaxY = stepY > 0 ? (y + 1 - origin.y) * tDeltaY : (stepY < 0 ? (origin.y - y) * tDeltaY : Infinity);
+            let tMaxZ = stepZ > 0 ? (z + 1 - origin.z) * tDeltaZ : (stepZ < 0 ? (origin.z - z) * tDeltaZ : Infinity);
+
+            let prevX = x, prevY = y, prevZ = z;
+            let dist = 0;
+
+            while (dist <= maxDist) {
+                if (getVoxel(x, y, z) !== 0) {
+                    return { x, y, z, prevX, prevY, prevZ };
+                }
+                prevX = x; prevY = y; prevZ = z;
+                if (tMaxX < tMaxY) {
+                    if (tMaxX < tMaxZ) {
+                        x += stepX;
+                        dist = tMaxX;
+                        tMaxX += tDeltaX;
+                    } else {
+                        z += stepZ;
+                        dist = tMaxZ;
+                        tMaxZ += tDeltaZ;
+                    }
+                } else {
+                    if (tMaxY < tMaxZ) {
+                        y += stepY;
+                        dist = tMaxY;
+                        tMaxY += tDeltaY;
+                    } else {
+                        z += stepZ;
+                        dist = tMaxZ;
+                        tMaxZ += tDeltaZ;
+                    }
+                }
+            }
+            return null;
+        }
+
+        // Check if player AABB intersects any solid voxel
+        function aabbCollides(px, py, pz) {
+            const minX = Math.floor(px - PLAYER_HALF_W);
+            const maxX = Math.floor(px + PLAYER_HALF_W);
+            const minY = Math.floor(py);
+            const maxY = Math.floor(py + PLAYER_HEIGHT - 0.001);
+            const minZ = Math.floor(pz - PLAYER_HALF_W);
+            const maxZ = Math.floor(pz + PLAYER_HALF_W);
+
+            for (let x = minX; x <= maxX; x++) {
+                for (let y = minY; y <= maxY; y++) {
+                    for (let z = minZ; z <= maxZ; z++) {
+                        if (getVoxel(x, y, z) !== 0) return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        function blockOverlapsPlayer(bx, by, bz) {
+            return (
+                bx < playerPos.x + PLAYER_HALF_W && bx + 1 > playerPos.x - PLAYER_HALF_W &&
+                by < playerPos.y + PLAYER_HEIGHT && by + 1 > playerPos.y &&
+                bz < playerPos.z + PLAYER_HALF_W && bz + 1 > playerPos.z - PLAYER_HALF_W
+            );
+        }
+
+        function stepPlayerPhysics(dt) {
+            const speed = 5.6;
+            const forward = (keys['KeyW'] ? 1 : 0) - (keys['KeyS'] ? 1 : 0);
+            const strafe = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0);
+
+            const sinY = Math.sin(playerYaw);
+            const cosY = Math.cos(playerYaw);
+
+            let moveX = -sinY * forward + cosY * strafe;
+            let moveZ = -cosY * forward - sinY * strafe;
+            const len = Math.hypot(moveX, moveZ);
+            if (len > 0) {
+                moveX = (moveX / len) * speed;
+                moveZ = (moveZ / len) * speed;
+            }
+
+            playerVel.x = moveX;
+            playerVel.z = moveZ;
+
+            if (keys['Space'] && onGround) {
+                playerVel.y = 8.4;
+                onGround = false;
+            }
+
+            // Gravity with terminal velocity clamp
+            playerVel.y = Math.max(playerVel.y - 24.0 * dt, -50.0);
+
+            // Substepped axis-separated AABB resolution
+            const steps = 4;
+            const subDt = dt / steps;
+            onGround = false;
+
+            for (let s = 0; s < steps; s++) {
+                const nextX = playerPos.x + playerVel.x * subDt;
+                if (!aabbCollides(nextX, playerPos.y, playerPos.z)) {
+                    playerPos.x = nextX;
+                } else {
+                    playerVel.x = 0;
+                }
+
+                const nextZ = playerPos.z + playerVel.z * subDt;
+                if (!aabbCollides(playerPos.x, playerPos.y, nextZ)) {
+                    playerPos.z = nextZ;
+                } else {
+                    playerVel.z = 0;
+                }
+
+                const nextY = playerPos.y + playerVel.y * subDt;
+                if (!aabbCollides(playerPos.x, nextY, playerPos.z)) {
+                    playerPos.y = nextY;
+                } else {
+                    if (playerVel.y < 0) onGround = true;
+                    playerVel.y = 0;
+                }
+            }
+
+            camera.position.set(playerPos.x, playerPos.y + PLAYER_EYE, playerPos.z);
+            camera.rotation.order = 'YXZ';
+            camera.rotation.y = playerYaw;
+            camera.rotation.x = playerPitch;
+        }
+
+        function initGame() {
+            if (gameStarted) return;
+            gameStarted = true;
+
+            // Register live state provider for LWJGL crash reports
+            window.VoxelErrors.setStateProvider(function () {
+                let loaded = 0;
+                for (let i = 0; i < chunkMeshes.length; i++) {
+                    if (chunkMeshes[i]) loaded++;
+                }
+                return {
+                    gl: renderer ? renderer.getContext() : null,
+                    totalFrames: totalFrames,
+                    lastFps: lastUncappedFps,
+                    isLocked: isLocked,
+                    pos: playerPos,
+                    vel: playerVel,
+                    yaw: playerYaw,
+                    pitch: playerPitch,
+                    onGround: onGround,
+                    loadedChunks: loaded,
+                    cloudOffset: cloudTexture ? cloudTexture.offset.x : 0,
+                    cloudY: CLOUD_Y
+                };
+            });
+
+            renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+            renderer.setClearColor(0x7fb2ff, 1);
+            document.body.appendChild(renderer.domElement);
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x7fb2ff);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+
+            const atlas = createBlockAtlas();
+            chunkMaterial = new THREE.MeshBasicMaterial({
+                map: atlas,
+                vertexColors: true
+            });
+
+            // High, slow-moving solid-white Minecraft-style cloud layer
+            cloudTexture = createCloudTexture();
+            const cloudGeo = new THREE.PlaneGeometry(1024, 1024);
+            cloudGeo.rotateX(Math.PI / 2);
+            const cloudMat = new THREE.MeshBasicMaterial({
+                map: cloudTexture,
+                transparent: true,
+                depthWrite: false,
+                fog: false,
+                side: THREE.DoubleSide
+            });
+            cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
+            cloudMesh.position.set(WORLD_SIZE_X / 2, CLOUD_Y, WORLD_SIZE_Z / 2);
+            scene.add(cloudMesh);
+
+            // Generate world and build all chunk meshes
+            generateWorld();
+            for (let cx = 0; cx < CHUNKS_X; cx++) {
+                for (let cz = 0; cz < CHUNKS_Z; cz++) {
+                    buildChunkMesh(cx, cz);
+                }
+            }
+
+            // Events
+            window.addEventListener('resize', function () {
+                if (window.VoxelErrors.isCrashed()) return;
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+
+            document.addEventListener('pointerlockchange', function () {
+                isLocked = (document.pointerLockElement === renderer.domElement);
+            });
+
+            renderer.domElement.addEventListener('click', function () {
+                if (window.VoxelErrors.isCrashed()) return;
+                if (!isLocked && renderer.domElement.requestPointerLock) {
+                    try {
+                        renderer.domElement.requestPointerLock();
+                    } catch (_) {}
+                }
+            });
+
+            document.addEventListener('mousemove', function (e) {
+                if (!isLocked || window.VoxelErrors.isCrashed()) return;
+                playerYaw -= e.movementX * 0.0022;
+                playerPitch -= e.movementY * 0.0022;
+                playerPitch = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, playerPitch));
+            });
+
+            document.addEventListener('keydown', function (e) {
+                if (window.VoxelErrors.isCrashed()) return;
+                keys[e.code] = true;
+                if (e.code === 'Space') e.preventDefault();
+
+                // Press F to force a crash and display the raw LWJGL-style report
+                if (e.code === 'KeyF') {
+                    window.VoxelErrors.crash(
+                        new Error('Manually triggered debug crash (Key F pressed)'),
+                        'user_input:KeyF',
+                        'Forced crash requested by player.'
+                    );
+                }
+            });
+
+            document.addEventListener('keyup', function (e) {
+                keys[e.code] = false;
+            });
+
+            document.addEventListener('contextmenu', function (e) {
+                e.preventDefault();
+            });
+
+            document.addEventListener('mousedown', function (e) {
+                if (!isLocked || window.VoxelErrors.isCrashed()) return;
+                const dir = new THREE.Vector3(0, 0, -1).applyEuler(camera.rotation).normalize();
+                const hit = raycastVoxel(camera.position, dir, 6.0);
+                if (!hit) return;
+
+                if (e.button === 0) {
+                    // Left-click: break block
+                    if (setVoxel(hit.x, hit.y, hit.z, 0)) {
+                        rebuildAffectedChunks(hit.x, hit.z);
+                    }
+                } else if (e.button === 2) {
+                    // Right-click: build block (y >= 0 is grass, y < 0 is stone)
+                    if (inBounds(hit.prevX, hit.prevY, hit.prevZ) && !blockOverlapsPlayer(hit.prevX, hit.prevY, hit.prevZ)) {
+                        const type = hit.prevY >= 0 ? 1 : 2;
+                        if (setVoxel(hit.prevX, hit.prevY, hit.prevZ, type)) {
+                            rebuildAffectedChunks(hit.prevX, hit.prevZ);
+                        }
+                    }
+                }
+            });
+
+            // Main loop with uncapped potential FPS estimate
+            const fpsEl = document.getElementById('fps-counter');
+            let lastTime = performance.now();
+            let fpsAccum = 0;
+            let fpsWorkMs = 0;
+            let fpsFrames = 0;
+
+            function animate(now) {
+                if (window.VoxelErrors.isCrashed()) return;
+                requestAnimationFrame(animate);
+
+                const workStart = performance.now();
+                const dt = Math.min(Math.max((now - lastTime) / 1000, 0), 0.05);
+                lastTime = now;
+
+                stepPlayerPhysics(dt);
+
+                // Slow-moving cloud drift
+                cloudTexture.offset.x = (cloudTexture.offset.x + CLOUD_SPEED * dt) % 1;
+
+                renderer.render(scene, camera);
+                totalFrames++;
+
+                const workEnd = performance.now();
+                fpsWorkMs += Math.max(workEnd - workStart, 0.05);
+                fpsAccum += dt;
+                fpsFrames++;
+
+                if (fpsAccum >= 0.25) {
+                    const avgWorkMs = fpsWorkMs / fpsFrames;
+                    lastUncappedFps = Math.round(1000 / avgWorkMs);
+                    fpsEl.textContent = 'FPS: ' + lastUncappedFps;
+                    fpsAccum = 0;
+                    fpsWorkMs = 0;
+                    fpsFrames = 0;
+                }
+            }
+
+            requestAnimationFrame(animate);
+        }
+
+        window.addEventListener('load', initGame);
+        if (document.readyState === 'complete') {
+            initGame();
+        }
+    </script>
+</body>
+</html>
