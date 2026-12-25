@@ -57,13 +57,93 @@
                 'Oops.',
                 'Why is it breaking :(',
                 'I just don\'t know what went wrong :(',
-                'Don\'t be sad, have a hug! <3'
+                'Don\'t be sad, have a hug! <3',
+                'Surprise! Haha. Well, this is awkward.',
+                'This doesn\'t make any sense!',
+                'Did you try turning the universe off and on again?',
+                'My bad. I swear it worked a second ago.',
+                'On the bright side, the void is still intact.',
+                'At least the clouds didn\'t crash.',
+                'I blame the grass blocks.',
+                'Well, that escalated quickly.',
+                'You should probably pretend you didn\'t see this.',
+                'Task failed successfully.',
+                'I have a bad feeling about this.',
+                'Something went terribly, hilariously wrong.',
+                'Not again... :(',
+                'Maybe we should have just played checkers.',
+                'I promise this is a feature, not a bug.'
             ];
+
+            const contextualComments = [
+                { match: /webgl|gl|shader|context/i, lines: [
+                    'Your GPU just took a coffee break.',
+                    'WebGL said "no thanks, I\'m going home."',
+                    'The pixels unionized and walked off the job.'
+                ]},
+                { match: /undefined/i, lines: [
+                    'Something went missing. Check between the couch cushions.',
+                    'Undefined? That\'s just a fancy word for "I forgot."',
+                    'We tried to read thin air. It didn\'t work.'
+                ]},
+                { match: /null/i, lines: [
+                    'Turns out "nothing" wasn\'t a valid block.',
+                    'Null pointer! Basically the programming equivalent of tripping over nothing.',
+                    'I reached into the box and grabbed pure void.'
+                ]},
+                { match: /memory|heap|out of memory/i, lines: [
+                    'We ate too much RAM. Please loosen our belt.',
+                    'Out of memory! Should have built a smaller world.',
+                    'The garbage collector threw its hands up and left.'
+                ]},
+                { match: /referenceerror/i, lines: [
+                    'I asked for someone who doesn\'t exist. Awkward.',
+                    'Typo in the universe? Reference not found.'
+                ]},
+                { match: /typeerror/i, lines: [
+                    'Square peg, round hole, classic TypeError.',
+                    'That value is not what I thought it was.'
+                ]},
+                { match: /rangeerror|stack/i, lines: [
+                    'We went way out of bounds. Even past the void.',
+                    'Infinite loop? No, just very enthusiastic recursion.'
+                ]},
+                { match: /chunk|mesh|voxel/i, lines: [
+                    'A chunk tripped over a voxel.',
+                    'The blocks refused to cooperate with geometry today.'
+                ]},
+                { match: /texture|atlas|cloud/i, lines: [
+                    'The paint bucket spilled everywhere.',
+                    'Looks like the clouds drifted too close to the code.'
+                ]},
+                { match: /manual|debug|key ?f|forced/i, lines: [
+                    'You pressed the button! What did you expect?',
+                    'Self-destruct sequence completed successfully.',
+                    'You wanted a crash, you got a crash.'
+                ]}
+            ];
+
+            function pickCrashComment(errorObj, extra) {
+                const haystack = `${errorObj.name || ''} ${errorObj.message || ''} ${extra || ''}`;
+                const matches = [];
+                for (let i = 0; i < contextualComments.length; i++) {
+                    if (contextualComments[i].match.test(haystack)) {
+                        for (let j = 0; j < contextualComments[i].lines.length; j++) {
+                            matches.push(contextualComments[i].lines[j]);
+                        }
+                    }
+                }
+                // Use an error-specific joke ~70% of the time when a match exists
+                if (matches.length > 0 && Math.random() < 0.7) {
+                    return matches[Math.floor(Math.random() * matches.length)];
+                }
+                return comments[Math.floor(Math.random() * comments.length)];
+            }
 
             function buildCrashReport(err, source, extra) {
                 const now = new Date();
                 const errorObj = err instanceof Error ? err : new Error(String(err));
-                const comment = comments[Math.floor(Math.random() * comments.length)];
+                const comment = pickCrashComment(errorObj, extra);
                 const state = stateProvider ? stateProvider() : {};
                 const mem = performance && performance.memory
                     ? `${Math.round(performance.memory.usedJSHeapSize / 1048576)}MB / ${Math.round(performance.memory.totalJSHeapSize / 1048576)}MB (limit ${Math.round(performance.memory.jsHeapSizeLimit / 1048576)}MB)`
@@ -218,45 +298,41 @@
         const CHUNKS_X = WORLD_SIZE_X / CHUNK_SIZE;
         const CHUNKS_Z = WORLD_SIZE_Z / CHUNK_SIZE;
 
-        // Voxel types: 0 = air, 1 = grass (y >= 0), 2 = stone (y < 0)
+        // Voxel types: 0 = air, 1 = grass (y === 0), 2 = stone (y < 0), 3 = wood (y > 0)
         const voxels = new Uint8Array(WORLD_SIZE_X * WORLD_SIZE_Y * WORLD_SIZE_Z);
         // Highest solid block Y per (x, z) column for crisp 1x1 voxel shadows
         const sunHeight = new Int16Array(WORLD_SIZE_X * WORLD_SIZE_Z);
+        sunHeight.fill(MIN_Y - 1);
+
         const chunkMeshes = new Array(CHUNKS_X * CHUNKS_Z).fill(null);
 
-        // Player state (AABB: 0.6 wide x 1.8 tall, eye height 1.62)
-        const PLAYER_HALF_W = 0.3;
-        const PLAYER_HEIGHT = 1.8;
-        const PLAYER_EYE = 1.62;
-        const playerPos = new THREE.Vector3(128.5, 1.0, 128.5);
-        const playerVel = new THREE.Vector3(0, 0, 0);
-        let playerYaw = 0;
-        let playerPitch = 0;
-        let onGround = false;
-
-        // Clouds: higher up and moving slower
+        // Cloud configuration (high, slow-moving)
         const CLOUD_Y = 72;
-        const CLOUD_SPEED = 0.004;
+        const CLOUD_SPEED = 0.0025;
         let cloudTexture = null;
         let cloudMesh = null;
 
-        // Input state
+        // Player state and AABB dimensions
+        const PLAYER_HALF_W = 0.3;
+        const PLAYER_HEIGHT = 1.8;
+        const PLAYER_EYE = 1.62;
+        const playerPos = { x: WORLD_SIZE_X / 2 + 0.5, y: 1.0, z: WORLD_SIZE_Z / 2 + 0.5 };
+        const playerVel = { x: 0, y: 0, z: 0 };
+        let playerYaw = 0;
+        let playerPitch = 0;
+        let onGround = false;
         const keys = {};
-
-        function voxelIndex(x, y, z) {
-            return x + WORLD_SIZE_X * (z + WORLD_SIZE_Z * (y - MIN_Y));
-        }
 
         function colIndex(x, z) {
             return x + WORLD_SIZE_X * z;
         }
 
+        function voxelIndex(x, y, z) {
+            return x + WORLD_SIZE_X * (z + WORLD_SIZE_Z * (y - MIN_Y));
+        }
+
         function inBounds(x, y, z) {
-            return (
-                x >= 0 && x < WORLD_SIZE_X &&
-                z >= 0 && z < WORLD_SIZE_Z &&
-                y >= MIN_Y && y <= MAX_Y
-            );
+            return x >= 0 && x < WORLD_SIZE_X && z >= 0 && z < WORLD_SIZE_Z && y >= MIN_Y && y <= MAX_Y;
         }
 
         function getVoxel(x, y, z) {
@@ -264,7 +340,7 @@
             return voxels[voxelIndex(x, y, z)];
         }
 
-        function updateColumnSunHeight(x, z) {
+        function updateSunColumn(x, z) {
             let highest = MIN_Y - 1;
             for (let y = MAX_Y; y >= MIN_Y; y--) {
                 if (voxels[voxelIndex(x, y, z)] !== 0) {
@@ -277,61 +353,160 @@
 
         function setVoxel(x, y, z, type) {
             if (!inBounds(x, y, z)) return false;
-            voxels[voxelIndex(x, y, z)] = type;
-            updateColumnSunHeight(x, z);
+            const idx = voxelIndex(x, y, z);
+            if (voxels[idx] === type) return false;
+            voxels[idx] = type;
+            updateSunColumn(x, z);
             return true;
         }
 
-        // Generate flat world: y = 0 is grass, y < 0 is stone
         function generateWorld() {
             for (let x = 0; x < WORLD_SIZE_X; x++) {
                 for (let z = 0; z < WORLD_SIZE_Z; z++) {
-                    for (let y = MIN_Y; y <= 0; y++) {
-                        voxels[voxelIndex(x, y, z)] = (y >= 0) ? 1 : 2;
+                    for (let y = MIN_Y; y < 0; y++) {
+                        voxels[voxelIndex(x, y, z)] = 2; // stone
                     }
+                    voxels[voxelIndex(x, 0, z)] = 1; // grass
                     sunHeight[colIndex(x, z)] = 0;
                 }
             }
         }
 
-        // Hardcoded 32x16 retro pixel texture atlas (2 tiles: grass=0, stone=1)
+        // Hardcoded 16x16 base textures with a layered ~50% pixel color-shift variation system
+        // Atlas layout: 3 rows (grass=0, stone=1, wood=2) x 4 unique variants per row (64x48 total)
+        const ATLAS_COLS = 4;
+        const ATLAS_ROWS = 3;
+
         function createBlockAtlas() {
+            const tileSize = 16;
             const canvas = document.createElement('canvas');
-            canvas.width = 32;
-            canvas.height = 16;
+            canvas.width = tileSize * ATLAS_COLS;
+            canvas.height = tileSize * ATLAS_ROWS;
             const ctx = canvas.getContext('2d');
 
-            // Deterministic pseudo-random helper for crisp repeatable pixels
+            // Deterministic pseudo-random helper for repeatable variation layers
             function hash(x, y, seed) {
                 let n = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
                 n = ((n ^ (n >> 13)) * 1274126177) | 0;
                 return ((n ^ (n >> 16)) >>> 0) / 4294967295;
             }
 
-            // Tile 0 (x: 0..15): Retro blocky grass (less saturated, same on all 6 sides)
-            const grassPalette = ['#5e7d4b', '#668752', '#526e41', '#6e9159', '#587546'];
-            for (let y = 0; y < 16; y++) {
-                for (let x = 0; x < 16; x++) {
-                    const idx = Math.floor(hash(x, y, 1) * grassPalette.length);
-                    ctx.fillStyle = grassPalette[idx];
-                    ctx.fillRect(x, y, 1, 1);
+            // Build 16x16 base RGB image data from a hand-placed palette
+            function drawLayeredTile(row, col, basePalette, seedOffset, shiftChance, heavyRange, minorRange, warmHeavy, warmMinor) {
+                const ox = col * tileSize;
+                const oy = row * tileSize;
+                const variantSeed = seedOffset + col * 97 + row * 31;
+
+                for (let y = 0; y < tileSize; y++) {
+                    for (let x = 0; x < tileSize; x++) {
+                        // Layer 1: Base normal texture pixel
+                        const baseIdx = Math.floor(hash(x, y, seedOffset) * basePalette.length);
+                        const rgb = basePalette[baseIdx];
+                        let r = rgb[0];
+                        let g = rgb[1];
+                        let b = rgb[2];
+                        // Layer 2: Variable random pixel shift (75% heavy, 25% minor)
+                        if (hash(x, y, variantSeed + 701) < shiftChance) {
+                            const isHeavy = hash(x, y, variantSeed + 997) < 0.75;
+                            const shiftRange = isHeavy ? heavyRange : minorRange;
+                            const warmRange = isHeavy ? warmHeavy : warmMinor;
+                            const shift = Math.floor((hash(x, y, variantSeed + 1409) - 0.5) * shiftRange);
+                            const warmShift = Math.floor((hash(x, y, variantSeed + 2111) - 0.5) * warmRange);
+                            r = Math.max(0, Math.min(255, r + shift + warmShift));
+                            g = Math.max(0, Math.min(255, g + shift));
+                            b = Math.max(0, Math.min(255, b + shift - warmShift));
+                        }
+
+                        ctx.fillStyle = `rgb(${r},${g},${b})`;
+                        ctx.fillRect(ox + x, oy + y, 1, 1);
+                    }
                 }
             }
 
-            // Tile 1 (x: 16..31): Layered, more stone-like rocky texture (same on all 6 sides)
-            const stonePalette = ['#686868', '#737373', '#7d7d7d', '#878787', '#595959'];
-            for (let y = 0; y < 16; y++) {
-                for (let x = 0; x < 16; x++) {
-                    const grain = hash(x, y, 2);
-                    const strata = hash(Math.floor(x / 3), y, 7);
-                    let idx = Math.floor((grain * 0.45 + strata * 0.55) * stonePalette.length);
-                    if (grain < 0.12 && strata < 0.4) {
-                        idx = 4; // #595959 crevice
-                    } else if (grain > 0.88 && strata > 0.6) {
-                        idx = 3; // #878787 highlight
+            // Draw dark jagged crack lines onto a stone tile
+            function drawStoneCracks(row, col, seedOffset) {
+                const ox = col * tileSize;
+                const oy = row * tileSize;
+                const crackSeed = seedOffset + col * 173;
+                const crackCount = 2 + Math.floor(hash(col, row, crackSeed) * 2);
+
+                ctx.fillStyle = 'rgb(62, 62, 66)';
+                for (let i = 0; i < crackCount; i++) {
+                    let cx = Math.floor(hash(i, 1, crackSeed + 11) * tileSize);
+                    let cy = Math.floor(hash(i, 2, crackSeed + 23) * tileSize);
+                    const len = 4 + Math.floor(hash(i, 3, crackSeed + 37) * 7);
+
+                    for (let s = 0; s < len; s++) {
+                        if (cx >= 0 && cx < tileSize && cy >= 0 && cy < tileSize) {
+                            ctx.fillRect(ox + cx, oy + cy, 1, 1);
+                        }
+                        const dx = Math.floor(hash(i, s, crackSeed + 53) * 3) - 1;
+                        const dy = hash(i, s, crackSeed + 71) < 0.7 ? 1 : (hash(i, s, crackSeed + 89) < 0.5 ? 0 : -1);
+                        cx += dx;
+                        cy += dy;
                     }
-                    ctx.fillStyle = stonePalette[idx];
-                    ctx.fillRect(16 + x, y, 1, 1);
+                }
+            }
+
+            // Row 0: Grass palette (base texture)
+            const grassPalette = [
+                [91, 155, 51],
+                [99, 166, 56],
+                [79, 138, 43],
+                [110, 178, 62],
+                [86, 145, 48]
+            ];
+
+            // Row 1: Stone palette (base texture)
+            const stonePalette = [
+                [125, 125, 125],
+                [134, 134, 134],
+                [114, 114, 114],
+                [143, 143, 143],
+                [107, 107, 107]
+            ];
+
+            // Row 2: Wood plank palette (base texture with horizontal grain)
+            const woodPalette = [
+                [158, 122, 74],
+                [145, 110, 64],
+                [168, 132, 82],
+                [132, 98, 56],
+                [152, 116, 69]
+            ];
+
+            for (let col = 0; col < ATLAS_COLS; col++) {
+                // Grass: medium random (~50% shifted)
+                drawLayeredTile(0, col, grassPalette, 1, 0.50, 64, 16, 22, 6);
+                // Stone: very random (~75% shifted) + cracks
+                drawLayeredTile(1, col, stonePalette, 2, 0.75, 84, 24, 16, 6);
+                drawStoneCracks(1, col, 400);
+
+                // Wood: less random (~25% shifted, gentler range)
+                const ox = col * tileSize;
+                const oy = 2 * tileSize;
+                const variantSeed = 300 + col * 113;
+                for (let y = 0; y < tileSize; y++) {
+                    const isSeam = (y % 4 === 0);
+                    for (let x = 0; x < tileSize; x++) {
+                        const baseIdx = Math.floor(hash(x, y, 3 + y * 5) * woodPalette.length);
+                        const rgb = woodPalette[baseIdx];
+                        let r = isSeam ? rgb[0] - 28 : rgb[0];
+                        let g = isSeam ? rgb[1] - 22 : rgb[1];
+                        let b = isSeam ? rgb[2] - 18 : rgb[2];
+                        // Layer 2: ~25% of pixels are shifted (75% of them heavily, 25% minorly)
+                        if (hash(x, y, variantSeed + 701) < 0.25) {
+                            const isHeavy = hash(x, y, variantSeed + 997) < 0.75;
+                            const shiftRange = isHeavy ? 28 : 8;
+                            const shift = Math.floor((hash(x, y, variantSeed + 1409) - 0.5) * shiftRange);
+                            r = Math.max(0, Math.min(255, r + shift));
+                            g = Math.max(0, Math.min(255, g + shift));
+                            b = Math.max(0, Math.min(255, b + shift));
+                        }
+
+                        ctx.fillStyle = `rgb(${r},${g},${b})`;
+                        ctx.fillRect(ox + x, oy + y, 1, 1);
+                    }
                 }
             }
 
@@ -463,10 +638,18 @@
                         const type = voxels[voxelIndex(x, y, z)];
                         if (type === 0) continue;
 
-                        const u0 = (type === 1 ? 0.0 : 0.5) + eps;
-                        const u1 = (type === 1 ? 0.5 : 1.0) - eps;
-                        const v0 = 0.0 + eps;
-                        const v1 = 1.0 - eps;
+                        // Pick one of the 4 layered texture variants deterministically per block
+                        const row = type === 1 ? 0 : (type === 2 ? 1 : 2);
+                        const vHash = ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) >>> 0;
+                        const col = vHash % ATLAS_COLS;
+
+                        const uStep = 1.0 / ATLAS_COLS;
+                        const vStep = 1.0 / ATLAS_ROWS;
+                        // Canvas Y=0 is top, UV V=1 is top
+                        const u0 = col * uStep + eps;
+                        const u1 = (col + 1) * uStep - eps;
+                        const v0 = 1.0 - (row + 1) * vStep + eps;
+                        const v1 = 1.0 - row * vStep - eps;
 
                         for (let f = 0; f < 6; f++) {
                             const face = FACES[f];
@@ -813,9 +996,9 @@
                         rebuildAffectedChunks(hit.x, hit.z);
                     }
                 } else if (e.button === 2) {
-                    // Right-click: build block (y >= 0 is grass, y < 0 is stone)
+                    // Right-click: build block (y > 0 is wood, y === 0 is grass, y < 0 is stone)
                     if (inBounds(hit.prevX, hit.prevY, hit.prevZ) && !blockOverlapsPlayer(hit.prevX, hit.prevY, hit.prevZ)) {
-                        const type = hit.prevY >= 0 ? 1 : 2;
+                        const type = hit.prevY > 0 ? 3 : (hit.prevY === 0 ? 1 : 2);
                         if (setVoxel(hit.prevX, hit.prevY, hit.prevZ, type)) {
                             rebuildAffectedChunks(hit.prevX, hit.prevZ);
                         }
