@@ -73,9 +73,59 @@
             width: 2px;
             height: 18px;
         }
+        #loading-screen {
+            position: fixed;
+            inset: 0;
+            background-color: #3a2d22;
+            background-repeat: repeat;
+            background-size: 64px 64px;
+            image-rendering: pixelated;
+            color: #ffffff;
+            font-family: monospace;
+            font-size: 20px;
+            font-weight: bold;
+            text-shadow: 2px 2px 0px #000000;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            z-index: 1000;
+        }
+        #loading-screen::before {
+            content: '';
+            position: absolute;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.55);
+            z-index: 0;
+        }
+        #loading-screen > * {
+            position: relative;
+            z-index: 1;
+        }
+        #loading-bar-bg {
+            width: min(220px, 60vw);
+            height: 14px;
+            background: #222222;
+            border: 2px solid #000000;
+        }
+        #loading-bar-fill {
+            width: 0%;
+            height: 100%;
+            background: #55cc33;
+        }
+        #loading-subtext {
+            font-size: 14px;
+            color: #dddddd;
+        }
     </style>
 </head>
 <body>
+    <div id="loading-screen">
+        <div id="loading-text">Loading... 0%</div>
+        <div id="loading-bar-bg"><div id="loading-bar-fill"></div></div>
+        <div id="loading-subtext">Initializing...</div>
+    </div>
     <!-- fps counter so I can tell when I accidentally broke performance -->
     <div id="fps-counter">FPS: 0</div>
     <canvas id="block-preview" width="96" height="96"></canvas>
@@ -234,7 +284,7 @@
                     `On Ground: ${state.onGround !== undefined ? state.onGround : 'N/A'}`,
                     '',
                     '-- World Details --',
-                    'Dimensions: 256 x 64 x 256 (Y: -32 to 31)',
+                    'Dimensions: 128 x 64 x 128 (Y: -32 to 31)',
                     `Loaded Chunks: ${state.loadedChunks !== undefined ? state.loadedChunks : 'N/A'}`,
                     `Cloud Offset X: ${state.cloudOffset !== undefined ? state.cloudOffset.toFixed(6) : 'N/A'}`,
                     `Cloud Height Y: ${state.cloudY !== undefined ? state.cloudY : 'N/A'}`,
@@ -325,9 +375,9 @@
         let isLocked = false;
         let gameStarted = false;
 
-        // world dimensions: 256x64x256, y runs from -32 to 31
-        const WORLD_SIZE_X = 256;
-        const WORLD_SIZE_Z = 256;
+        // world dimensions: 128x64x128, y runs from -32 to 31
+        const WORLD_SIZE_X = 128;
+        const WORLD_SIZE_Z = 128;
         const WORLD_SIZE_Y = 64;
         const MIN_Y = -32;
         const MAX_Y = 31;
@@ -335,7 +385,7 @@
         const CHUNKS_X = WORLD_SIZE_X / CHUNK_SIZE;
         const CHUNKS_Z = WORLD_SIZE_Z / CHUNK_SIZE;
 
-        // block ids: 0 = air, 1 = grass, 2 = stone, 3 = wood, 4 = durt
+        // block ids: 0 = air, 1 = grass, 2 = stone, 3 = wood, 4 = durt, 5 = bedrock
         const voxels = new Uint8Array(WORLD_SIZE_X * WORLD_SIZE_Y * WORLD_SIZE_Z);
         // highest solid block in each x/z column, used for quick blocky shadows
         const sunHeight = new Int16Array(WORLD_SIZE_X * WORLD_SIZE_Z);
@@ -424,8 +474,8 @@
             return true;
         }
 
-        // hardcoded seed for deterministic rolling terrain
-        const WORLD_SEED = 133742;
+        // random seed every load so worlds aren't the same
+        const WORLD_SEED = Math.floor(Math.random() * 2147483647);
 
         function terrainHash(ix, iz) {
             let n = (ix * 374761393 + iz * 668265263 + WORLD_SEED * 1442695041) | 0;
@@ -433,22 +483,97 @@
             return ((n ^ (n >> 16)) >>> 0) / 4294967295;
         }
 
-        function smoothNoise(x, z) {
-            const ix = Math.floor(x);
-            const iz = Math.floor(z);
-            const fx = x - ix;
-            const fz = z - iz;
-            const u = fx * fx * (3 - 2 * fx);
-            const v = fz * fz * (3 - 2 * fz);
+        // build a seeded permutation table for 2d/3d perlin noise
+        const perm = new Uint8Array(512);
+        (function initPerm() {
+            const p = new Uint8Array(256);
+            for (let i = 0; i < 256; i++) p[i] = i;
+            let s = WORLD_SEED | 0;
+            for (let i = 255; i > 0; i--) {
+                s = (Math.imul(s, 1664525) + 1013904223) | 0;
+                const j = (s >>> 0) % (i + 1);
+                const tmp = p[i];
+                p[i] = p[j];
+                p[j] = tmp;
+            }
+            for (let i = 0; i < 512; i++) perm[i] = p[i & 255];
+        })();
 
-            const n00 = terrainHash(ix, iz);
-            const n10 = terrainHash(ix + 1, iz);
-            const n01 = terrainHash(ix, iz + 1);
-            const n11 = terrainHash(ix + 1, iz + 1);
+        function fade(t) {
+            return t * t * t * (t * (t * 6 - 15) + 10);
+        }
 
-            const nx0 = n00 + (n10 - n00) * u;
-            const nx1 = n01 + (n11 - n01) * u;
-            return nx0 + (nx1 - nx0) * v;
+        function lerp(a, b, t) {
+            return a + t * (b - a);
+        }
+
+        function grad2(hash, x, z) {
+            switch (hash & 7) {
+                case 0: return x + z;
+                case 1: return -x + z;
+                case 2: return x - z;
+                case 3: return -x - z;
+                case 4: return x;
+                case 5: return -x;
+                case 6: return z;
+                default: return -z;
+            }
+        }
+
+        function grad3(hash, x, y, z) {
+            const h = hash & 15;
+            const u = h < 8 ? x : y;
+            const v = h < 4 ? y : (h === 12 || h === 14 ? x : z);
+            return ((h & 1) === 0 ? u : -u) + ((h & 2) === 0 ? v : -v);
+        }
+
+        function perlin2D(x, z) {
+            const xi = Math.floor(x) & 255;
+            const zi = Math.floor(z) & 255;
+            const xf = x - Math.floor(x);
+            const zf = z - Math.floor(z);
+            const u = fade(xf);
+            const v = fade(zf);
+
+            const aa = perm[perm[xi] + zi];
+            const ab = perm[perm[xi] + zi + 1];
+            const ba = perm[perm[xi + 1] + zi];
+            const bb = perm[perm[xi + 1] + zi + 1];
+
+            const x1 = lerp(grad2(aa, xf, zf), grad2(ba, xf - 1, zf), u);
+            const x2 = lerp(grad2(ab, xf, zf - 1), grad2(bb, xf - 1, zf - 1), u);
+            return lerp(x1, x2, v) * 0.5 + 0.5;
+        }
+
+        function perlin3D(x, y, z) {
+            const xi = Math.floor(x) & 255;
+            const yi = Math.floor(y) & 255;
+            const zi = Math.floor(z) & 255;
+            const xf = x - Math.floor(x);
+            const yf = y - Math.floor(y);
+            const zf = z - Math.floor(z);
+            const u = fade(xf);
+            const v = fade(yf);
+            const w = fade(zf);
+
+            const aaa = perm[perm[perm[xi] + yi] + zi];
+            const aba = perm[perm[perm[xi] + yi + 1] + zi];
+            const aab = perm[perm[perm[xi] + yi] + zi + 1];
+            const abb = perm[perm[perm[xi] + yi + 1] + zi + 1];
+            const baa = perm[perm[perm[xi + 1] + yi] + zi];
+            const bba = perm[perm[perm[xi + 1] + yi + 1] + zi];
+            const bab = perm[perm[perm[xi + 1] + yi] + zi + 1];
+            const bbb = perm[perm[perm[xi + 1] + yi + 1] + zi + 1];
+
+            const x1 = lerp(grad3(aaa, xf, yf, zf), grad3(baa, xf - 1, yf, zf), u);
+            const x2 = lerp(grad3(aba, xf, yf - 1, zf), grad3(bba, xf - 1, yf - 1, zf), u);
+            const y1 = lerp(x1, x2, v);
+
+            const x3 = lerp(grad3(aab, xf, yf, zf - 1), grad3(bab, xf - 1, yf, zf - 1), u);
+            const x4 = lerp(grad3(abb, xf, yf - 1, zf - 1), grad3(bbb, xf - 1, yf - 1, zf - 1), u);
+            const y2 = lerp(x3, x4, v);
+
+            return lerp(y1, y2, w);
         }
 
         function fbmNoise(x, z, octaves) {
@@ -457,7 +582,7 @@
             let freq = 1;
             let maxAmp = 0;
             for (let i = 0; i < octaves; i++) {
-                value += smoothNoise(x * freq + i * 31.7, z * freq - i * 19.3) * amp;
+                value += perlin2D(x * freq + i * 31.7, z * freq - i * 19.3) * amp;
                 maxAmp += amp;
                 amp *= 0.5;
                 freq *= 2.02;
@@ -471,7 +596,7 @@
             let freq = 1;
             let maxAmp = 0;
             for (let i = 0; i < octaves; i++) {
-                const n = smoothNoise(x * freq - i * 23.1, z * freq + i * 41.9);
+                const n = perlin2D(x * freq - i * 23.1, z * freq + i * 41.9);
                 const ridge = 1.0 - Math.abs(n * 2.0 - 1.0);
                 value += ridge * ridge * amp;
                 maxAmp += amp;
@@ -482,22 +607,19 @@
         }
 
         function getTerrainHeight(x, z) {
-            // domain warping so hills and valleys curve naturally instead of aligning to a grid
-            const warpX = (fbmNoise(x / 64 + 5.2, z / 64 + 1.3, 3) - 0.5) * 18;
-            const warpZ = (fbmNoise(x / 64 - 8.7, z / 64 + 9.4, 3) - 0.5) * 18;
+            // domain warping so hills and mountain ridges curve naturally
+            const warpX = (fbmNoise(x / 24 + 5.2, z / 24 + 1.3, 3) - 0.5) * 6;
+            const warpZ = (fbmNoise(x / 24 - 8.7, z / 24 + 9.4, 3) - 0.5) * 6;
             const wx = x + warpX;
             const wz = z + warpZ;
 
-            // layered terrain features: broad elevation, rolling hills, sharp ridges, valleys, and fine bumps
-            const continental = (fbmNoise(wx / 96, wz / 96, 3) - 0.5) * 18;
-            const hills = (fbmNoise(wx / 36 + 17.3, wz / 36 - 9.1, 4) - 0.5) * 14;
-            const ridgeMask = Math.max(0, fbmNoise(x / 80 - 12.4, z / 80 + 6.8, 2) - 0.42) * 1.75;
-            const ridges = ridgeNoise(wx / 42 + 3.1, wz / 42 - 7.5, 4) * 20 * ridgeMask;
-            const detail = (fbmNoise(x / 12 - 4.7, z / 12 + 12.6, 3) - 0.5) * 4;
-            const micro = (smoothNoise(x / 5 + 21.8, z / 5 - 14.2) - 0.5) * 1.5;
+            const base = (fbmNoise(wx / 22, wz / 22, 3) - 0.5) * 7;
+            const mountainMask = Math.max(0, fbmNoise(x / 26 - 12.4, z / 26 + 6.8, 2) - 0.46) * 2.2;
+            const mountains = ridgeNoise(wx / 14 + 3.1, wz / 14 - 7.5, 4) * 11 * mountainMask;
+            const detail = (fbmNoise(x / 8 - 4.7, z / 8 + 12.6, 2) - 0.5) * 2;
 
-            const h = Math.floor(-2 + continental + hills + ridges + detail + micro);
-            return Math.max(MIN_Y + 4, Math.min(MAX_Y - 2, h));
+            const h = Math.floor(-2 + base + mountains + detail);
+            return Math.max(MIN_Y + 3, Math.min(MAX_Y, h));
         }
 
         function generateWorld() {
@@ -505,6 +627,18 @@
                 for (let z = 0; z < WORLD_SIZE_Z; z++) {
                     const h = getTerrainHeight(x, z);
                     for (let y = MIN_Y; y <= h; y++) {
+                        if (y === MIN_Y) {
+                            voxels[voxelIndex(x, y, z)] = 5; // bedrock
+                            continue;
+                        }
+                        // carve underground caverns with 3d perlin noise
+                        if (y < h - 1) {
+                            const cave = perlin3D(x / 7.5, y / 5.5, z / 7.5);
+                            const caveDetail = perlin3D(x / 4 + 13.2, y / 3.5 - 7.1, z / 4 + 5.8);
+                            if (cave + caveDetail * 0.25 > 0.24) {
+                                continue;
+                            }
+                        }
                         if (y === h) {
                             voxels[voxelIndex(x, y, z)] = 1; // grass
                         } else if (y >= h - 3) {
@@ -524,7 +658,7 @@
         // Hardcoded 16x16 base textures with a layered ~50% pixel color-shift variation system
         // builds a 16x16 texture atlas with 4 variants per block so flat ground looks less copy-pasted
         const ATLAS_COLS = 4;
-        const ATLAS_ROWS = 4;
+        const ATLAS_ROWS = 5;
 
         function createBlockAtlas() {
             const tileSize = 16;
@@ -633,6 +767,15 @@
                 [128, 91, 62]
             ];
 
+            // Row 4: Bedrock palette (dark choppy rock)
+            const bedrockPalette = [
+                [56, 56, 56],
+                [38, 38, 38],
+                [82, 82, 82],
+                [24, 24, 24],
+                [68, 68, 68]
+            ];
+
             for (let col = 0; col < ATLAS_COLS; col++) {
                 // Grass: medium random (~50% shifted)
                 drawLayeredTile(0, col, grassPalette, 1, 0.50, 64, 16, 22, 6);
@@ -641,6 +784,8 @@
                 drawStoneCracks(1, col, 400);
                 // Durt: earthy random (~55% shifted)
                 drawLayeredTile(3, col, durtPalette, 4, 0.55, 56, 16, 18, 6);
+                // Bedrock: heavy dark contrast
+                drawLayeredTile(4, col, bedrockPalette, 5, 0.80, 60, 18, 4, 2);
 
                 // Wood: less random (~25% shifted, gentler range)
                 const ox = col * tileSize;
@@ -689,7 +834,7 @@
             previewCtx.clearRect(0, 0, w, h);
             previewCtx.imageSmoothingEnabled = false;
 
-            const row = selectedBlock === 1 ? 0 : (selectedBlock === 2 ? 1 : (selectedBlock === 3 ? 2 : 3));
+            const row = selectedBlock === 1 ? 0 : (selectedBlock === 2 ? 1 : (selectedBlock === 3 ? 2 : (selectedBlock === 4 ? 3 : 4)));
             const sx = 0;
             const sy = row * 16;
             const cx = w / 2;
@@ -854,7 +999,7 @@
                         if (type === 0) continue;
 
                         // pick a variant based on block coords so it stays put
-                        const row = type === 1 ? 0 : (type === 2 ? 1 : (type === 3 ? 2 : 3));
+                        const row = type === 1 ? 0 : (type === 2 ? 1 : (type === 3 ? 2 : (type === 4 ? 3 : 4)));
                         const vHash = ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) >>> 0;
                         const col = vHash % ATLAS_COLS;
 
@@ -953,7 +1098,7 @@
                 const y = Number(parts[1]);
                 const z = Number(parts[2]);
 
-                const row = type === 1 ? 0 : (type === 2 ? 1 : (type === 3 ? 2 : 3));
+                const row = type === 1 ? 0 : (type === 2 ? 1 : (type === 3 ? 2 : (type === 4 ? 3 : 4)));
                 const vHash = ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) >>> 0;
                 const col = vHash % ATLAS_COLS;
 
@@ -1136,14 +1281,14 @@
 
             for (let s = 0; s < steps; s++) {
                 const nextX = playerPos.x + playerVel.x * subDt;
-                if (!aabbCollides(nextX, playerPos.y, playerPos.z)) {
+                if (nextX >= PLAYER_HALF_W && nextX <= WORLD_SIZE_X - PLAYER_HALF_W && !aabbCollides(nextX, playerPos.y, playerPos.z)) {
                     playerPos.x = nextX;
                 } else {
                     playerVel.x = 0;
                 }
 
                 const nextZ = playerPos.z + playerVel.z * subDt;
-                if (!aabbCollides(playerPos.x, playerPos.y, nextZ)) {
+                if (nextZ >= PLAYER_HALF_W && nextZ <= WORLD_SIZE_Z - PLAYER_HALF_W && !aabbCollides(playerPos.x, playerPos.y, nextZ)) {
                     playerPos.z = nextZ;
                 } else {
                     playerVel.z = 0;
@@ -1211,6 +1356,43 @@
             previewCanvas = document.getElementById('block-preview');
             previewCtx = previewCanvas.getContext('2d');
             renderSelectedBlockPreview();
+
+            // pick a random block tile from the atlas and tile it behind the loading screen
+            const loadingEl = document.getElementById('loading-screen');
+            const loadingTextEl = document.getElementById('loading-text');
+            const loadingBarEl = document.getElementById('loading-bar-fill');
+            const loadingSubEl = document.getElementById('loading-subtext');
+            const loadingLines = [
+                'Initializing...',
+                'Eroding...',
+                'Digging...',
+                'Stacking rocks...',
+                'Planting grass...',
+                'Packing dirt...',
+                'Pouring bedrock...',
+                'Shuffling clouds...',
+                'Almost there...'
+            ];
+            if (loadingEl && atlasImage) {
+                const bgRow = Math.floor(Math.random() * ATLAS_ROWS);
+                const bgCol = Math.floor(Math.random() * ATLAS_COLS);
+                const tileCanvas = document.createElement('canvas');
+                tileCanvas.width = 16;
+                tileCanvas.height = 16;
+                const tileCtx = tileCanvas.getContext('2d');
+                tileCtx.drawImage(atlasImage, bgCol * 16, bgRow * 16, 16, 16, 0, 0, 16, 16);
+                loadingEl.style.backgroundImage = `url(${tileCanvas.toDataURL()})`;
+            }
+
+            function setLoading(pct, label) {
+                if (loadingTextEl) loadingTextEl.textContent = label || ('Loading... ' + pct + '%');
+                if (loadingBarEl) loadingBarEl.style.width = pct + '%';
+                if (loadingSubEl) {
+                    const idx = Math.min(loadingLines.length - 1, Math.floor((pct / 100) * loadingLines.length));
+                    loadingSubEl.textContent = pct >= 100 ? 'Ready!' : loadingLines[idx];
+                }
+            }
+
             // High, slow-moving solid-white Minecraft-style cloud layer (1px = 32 blocks: 8192 / 256 = 32)
             cloudTexture = createCloudTexture();
             cloudTexture.repeat.set(1, 1);
@@ -1226,6 +1408,26 @@
             cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
             cloudMesh.position.set(WORLD_SIZE_X / 2, CLOUD_Y, WORLD_SIZE_Z / 2);
             scene.add(cloudMesh);
+
+            // visual bedrock plain stretching out past the world edges
+            const bedrockTile = document.createElement('canvas');
+            bedrockTile.width = 16;
+            bedrockTile.height = 16;
+            bedrockTile.getContext('2d').drawImage(atlasImage, 0, 4 * 16, 16, 16, 0, 0, 16, 16);
+            const bedrockTex = new THREE.CanvasTexture(bedrockTile);
+            bedrockTex.magFilter = THREE.NearestFilter;
+            bedrockTex.minFilter = THREE.NearestFilter;
+            bedrockTex.generateMipmaps = false;
+            bedrockTex.wrapS = THREE.RepeatWrapping;
+            bedrockTex.wrapT = THREE.RepeatWrapping;
+            const plainSize = 2048;
+            bedrockTex.repeat.set(plainSize, plainSize);
+            const bedrockPlainGeo = new THREE.PlaneGeometry(plainSize, plainSize);
+            bedrockPlainGeo.rotateX(-Math.PI / 2);
+            const bedrockPlainMat = new THREE.MeshBasicMaterial({ map: bedrockTex, color: 0xb8b8b8 });
+            const bedrockPlain = new THREE.Mesh(bedrockPlainGeo, bedrockPlainMat);
+            bedrockPlain.position.set(WORLD_SIZE_X / 2, MIN_Y, WORLD_SIZE_Z / 2);
+            scene.add(bedrockPlain);
 
             // Wireframe outline highlighting the block you are targeting
             const outlineGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.005, 1.005, 1.005));
@@ -1247,12 +1449,93 @@
             targetFace.visible = false;
             scene.add(targetFace);
 
-            // build the world and chunks
-            generateWorld();
-            for (let cx = 0; cx < CHUNKS_X; cx++) {
-                for (let cz = 0; cz < CHUNKS_Z; cz++) {
-                    buildChunkMesh(cx, cz);
+            const totalChunks = CHUNKS_X * CHUNKS_Z;
+
+            function finishLoading() {
+                setLoading(100, 'Loading... Done!');
+                setTimeout(function () {
+                    if (loadingEl && loadingEl.parentNode) {
+                        loadingEl.parentNode.removeChild(loadingEl);
+                    }
+                }, 800);
+
+                const fpsEl = document.getElementById('fps-counter');
+                let lastTime = performance.now();
+                let fpsAccum = 0;
+                let fpsWorkMs = 0;
+                let fpsFrames = 0;
+
+                function animate(now) {
+                    if (window.VoxelErrors.isCrashed()) return;
+                    requestAnimationFrame(animate);
+
+                    const workStart = performance.now();
+                    const dt = Math.min(Math.max((now - lastTime) / 1000, 0), 0.1);
+                    lastTime = now;
+
+                    stepPlayerPhysics(dt);
+
+                    if (cloudTexture) {
+                        cloudTexture.offset.x = (cloudTexture.offset.x + CLOUD_SPEED * dt) % 1;
+                    }
+
+                    // move the black wireframe + face highlight onto whatever block you're aiming at
+                    if (isLocked && targetOutline && targetFace) {
+                        const lookDir = new THREE.Vector3(0, 0, -1).applyEuler(camera.rotation).normalize();
+                        const hit = raycastVoxel(camera.position, lookDir, 6.0);
+                        if (hit) {
+                            targetOutline.position.set(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5);
+                            targetOutline.visible = true;
+
+                            const nx = hit.prevX - hit.x;
+                            const ny = hit.prevY - hit.y;
+                            const nz = hit.prevZ - hit.z;
+                            if (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) === 1) {
+                                const offset = 0.503;
+                                targetFace.position.set(
+                                    hit.x + 0.5 + nx * offset,
+                                    hit.y + 0.5 + ny * offset,
+                                    hit.z + 0.5 + nz * offset
+                                );
+                                if (nx !== 0) {
+                                    targetFace.rotation.set(0, Math.PI / 2, 0);
+                                } else if (ny !== 0) {
+                                    targetFace.rotation.set(Math.PI / 2, 0, 0);
+                                } else {
+                                    targetFace.rotation.set(0, 0, 0);
+                                }
+                                targetFace.visible = true;
+                            } else {
+                                targetFace.visible = false;
+                            }
+                        } else {
+                            targetOutline.visible = false;
+                            targetFace.visible = false;
+                        }
+                    } else {
+                        if (targetOutline) targetOutline.visible = false;
+                        if (targetFace) targetFace.visible = false;
+                    }
+
+                    renderer.render(scene, camera);
+                    totalFrames++;
+
+                    const workEnd = performance.now();
+                    fpsWorkMs += Math.max(workEnd - workStart, 0.05);
+                    fpsAccum += dt;
+                    fpsFrames++;
+
+                    if (fpsAccum >= 0.25) {
+                        const avgWorkMs = fpsWorkMs / fpsFrames;
+                        lastUncappedFps = Math.round(1000 / avgWorkMs);
+                        fpsEl.textContent = 'FPS: ' + lastUncappedFps;
+                        fpsAccum = 0;
+                        fpsWorkMs = 0;
+                        fpsFrames = 0;
+                    }
                 }
+
+                requestAnimationFrame(animate);
             }
 
             // input & window events
@@ -1329,8 +1612,8 @@
                 if (!hit) return;
 
                 if (e.button === 0) {
-                    // left click: yeet the block
-                    if (setVoxel(hit.x, hit.y, hit.z, 0)) {
+                    // left click: yeet the block (unless it's bedrock)
+                    if (getVoxel(hit.x, hit.y, hit.z) !== 5 && setVoxel(hit.x, hit.y, hit.z, 0)) {
                         rebuildAffectedChunks(hit.x, hit.z);
                     }
                 } else if (e.button === 2) {
@@ -1343,83 +1626,32 @@
                 }
             });
 
-            const fpsEl = document.getElementById('fps-counter');
-            let lastTime = performance.now();
-            let fpsAccum = 0;
-            let fpsWorkMs = 0;
-            let fpsFrames = 0;
-
-            function animate(now) {
+            // generate world and build chunks slowly so the loading screen stays visible longer
+            setTimeout(function () {
                 if (window.VoxelErrors.isCrashed()) return;
-                requestAnimationFrame(animate);
+                generateWorld();
+                setLoading(15);
 
-                const workStart = performance.now();
-                const dt = Math.min(Math.max((now - lastTime) / 1000, 0), 0.1);
-                lastTime = now;
+                const stepDelay = Math.max(10, Math.round(5600 / totalChunks));
+                let built = 0;
+                function buildNextBatch() {
+                    if (window.VoxelErrors.isCrashed()) return;
+                    const cx = built % CHUNKS_X;
+                    const cz = Math.floor(built / CHUNKS_X);
+                    buildChunkMesh(cx, cz);
+                    built++;
+                    const pct = Math.min(100, 15 + Math.round((built / totalChunks) * 85));
+                    setLoading(pct);
 
-                stepPlayerPhysics(dt);
-
-                if (cloudTexture) {
-                    cloudTexture.offset.x = (cloudTexture.offset.x + CLOUD_SPEED * dt) % 1;
-                }
-
-                // move the black wireframe + face highlight onto whatever block you're aiming at
-                if (isLocked && targetOutline && targetFace) {
-                    const lookDir = new THREE.Vector3(0, 0, -1).applyEuler(camera.rotation).normalize();
-                    const hit = raycastVoxel(camera.position, lookDir, 6.0);
-                    if (hit) {
-                        targetOutline.position.set(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5);
-                        targetOutline.visible = true;
-
-                        const nx = hit.prevX - hit.x;
-                        const ny = hit.prevY - hit.y;
-                        const nz = hit.prevZ - hit.z;
-                        if (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) === 1) {
-                            const offset = 0.503;
-                            targetFace.position.set(
-                                hit.x + 0.5 + nx * offset,
-                                hit.y + 0.5 + ny * offset,
-                                hit.z + 0.5 + nz * offset
-                            );
-                            if (nx !== 0) {
-                                targetFace.rotation.set(0, Math.PI / 2, 0);
-                            } else if (ny !== 0) {
-                                targetFace.rotation.set(Math.PI / 2, 0, 0);
-                            } else {
-                                targetFace.rotation.set(0, 0, 0);
-                            }
-                            targetFace.visible = true;
-                        } else {
-                            targetFace.visible = false;
-                        }
+                    if (built < totalChunks) {
+                        setTimeout(buildNextBatch, stepDelay);
                     } else {
-                        targetOutline.visible = false;
-                        targetFace.visible = false;
+                        setTimeout(finishLoading, 300);
                     }
-                } else {
-                    if (targetOutline) targetOutline.visible = false;
-                    if (targetFace) targetFace.visible = false;
                 }
 
-                renderer.render(scene, camera);
-                totalFrames++;
-
-                const workEnd = performance.now();
-                fpsWorkMs += Math.max(workEnd - workStart, 0.05);
-                fpsAccum += dt;
-                fpsFrames++;
-
-                if (fpsAccum >= 0.25) {
-                    const avgWorkMs = fpsWorkMs / fpsFrames;
-                    lastUncappedFps = Math.round(1000 / avgWorkMs);
-                    fpsEl.textContent = 'FPS: ' + lastUncappedFps;
-                    fpsAccum = 0;
-                    fpsWorkMs = 0;
-                    fpsFrames = 0;
-                }
-            }
-
-            requestAnimationFrame(animate);
+                setTimeout(buildNextBatch, stepDelay);
+            }, 300);
         }
 
         window.addEventListener('load', initGame);
